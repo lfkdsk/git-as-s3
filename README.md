@@ -1,160 +1,93 @@
-
 <p align="center">
-  <img src="logo.webp" width=200px height=200px alt="描述" />
+  <img src="logo.webp" width=200px height=200px alt="git-as-s3" />
 </p>
 
 # Git-as-S3
 
-A GitHub repository proxy service that provides S3-compatible API, allowing you to operate files in GitHub repositories as if using S3.
+An S3-compatible API proxy for GitHub repositories — treat any repo as an S3 bucket.
 
-## Features
+## What's new in v2
 
-- S3-compatible API interface
-- Support for file upload, download, delete, and list operations
-- Uses GitHub repository as storage backend
-- Support for large file handling
-- Support for filenames with special characters
+- Rewritten on **Hono** (runs on Node, Vercel, and Cloudflare Workers).
+- **Git Data API** path for files >1 MiB (up to 100 MiB per blob), atomic with conflict retry.
+- Full S3 protocol surface:
+  - `GET` / `HEAD` / `PUT` / `DELETE` object
+  - `ListObjects` and `ListObjectsV2` with `prefix` / `delimiter` / `max-keys` / `continuation-token` / `marker` / `start-after`
+  - `CopyObject` via `x-amz-copy-source` (reuses blob SHAs when possible, no byte shuffle)
+  - `DeleteObjects` (POST `?delete`, aggregated into a single commit)
+- Proper S3 XML error responses (`NoSuchKey`, `AccessDenied`, `SlowDown`, `PreconditionFailed`…)
+- Default branch auto-detection (no more `main`-hardcoding).
+- Binary-safe: the v1 bug where `download_url` bytes were re-decoded as base64 is fixed.
 
-## Installation
+## Bucket naming
 
-### Prerequisites
+Bucket names use `owner.repo` (GitHub usernames never contain `.`, so this is unambiguous):
 
-- Node.js (v12 or higher)
-- npm or yarn package manager
-- GitHub account and personal access token
+```
+s3://lfkdsk.git-as-s3-test/
+```
 
-### Installation Steps
+The legacy `owner@repo` form is still accepted for backward compatibility.
 
-1. Clone the repository:
+## Install & run
+
 ```bash
 git clone https://github.com/lfkdsk/git-as-s3.git
 cd git-as-s3
-```
-
-2. Install dependencies:
-```bash
 npm install
-```
-
-3. Configure environment variables:
-Copy the `.env.example` file to `.env` and set the following environment variables:
-```
-TOKEN_GITHUB=your_TOKEN_GITHUB_here
-PORT=3000
-```
-
-4. Start the service:
-```bash
+cp .env .env.local   # edit TOKEN_GITHUB
 npm start
 ```
 
-## API Documentation
+Env vars:
 
-### Get File
+| Variable | Purpose |
+|---|---|
+| `TOKEN_GITHUB` | GitHub PAT with `repo` scope |
+| `PORT` | Listen port (default `3000`) |
+| `AUTH_TOKEN` | Optional Bearer token required on `/s3/*` |
+| `LOG_LEVEL` | `pino` log level (default `info`) |
 
-```http
-GET /s3/:owner/:repo/:filepath
-```
-
-Example:
-```bash
-curl http://localhost:3000/s3/owner/repo/test.txt
-```
-
-### Upload File
-
-```http
-PUT /s3/:owner/:repo/:filepath
-```
-
-Example:
-```bash
-curl -X PUT -d "Hello World" http://localhost:3000/s3/owner/repo/test.txt
-```
-
-### Delete File
-
-```http
-DELETE /s3/:owner/:repo/:filepath
-```
-
-Example:
-```bash
-curl -X DELETE http://localhost:3000/s3/owner/repo/test.txt
-```
-
-### List Files
-
-```http
-GET /s3/:owner/:repo
-```
-
-Example:
-```bash
-curl http://localhost:3000/s3/owner/repo
-```
-
-## Using AWS SDK
-
-You can use the AWS SDK to interact with this service just like you would with S3:
+## AWS SDK example
 
 ```javascript
-const AWS = require('aws-sdk');
+import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 
-const s3 = new AWS.S3({
-  endpoint: 'http://localhost:3000',
-  s3ForcePathStyle: true,
-  accessKeyId: 'dummy',     // Can use any value
-  secretAccessKey: 'dummy',  // Can use any value
-  signatureVersion: 'v4'
+const s3 = new S3Client({
+  endpoint: 'http://localhost:3000/s3/',
+  forcePathStyle: true,
+  region: 'us-east-1',
+  credentials: { accessKeyId: 'dummy', secretAccessKey: 'dummy' },
 });
 
-// Upload file
-await s3.putObject({
-  Bucket: 'owner@repo',
-  Key: 'test.txt',
-  Body: 'Hello World'
-}).promise();
+await s3.send(new PutObjectCommand({
+  Bucket: 'lfkdsk.git-as-s3-test',
+  Key: 'hello.txt',
+  Body: 'Hello World',
+}));
 
-// Download file
-const { Body } = await s3.getObject({
-  Bucket: 'owner@repo',
-  Key: 'test.txt'
-}).promise();
-
-// Delete file
-await s3.deleteObject({
-  Bucket: 'owner@repo',
-  Key: 'test.txt'
-}).promise();
-
-// List files
-const { Contents } = await s3.listObjects({
-  Bucket: 'owner@repo'
-}).promise();
+const out = await s3.send(new GetObjectCommand({
+  Bucket: 'lfkdsk.git-as-s3-test',
+  Key: 'hello.txt',
+}));
+console.log(await out.Body.transformToString());
 ```
 
-## Important Notes
-
-1. Ensure your GitHub Token has sufficient permissions (repo scope required)
-2. File size is limited by GitHub API restrictions
-3. Operation frequency is subject to GitHub API rate limits
-4. It's recommended to add appropriate authentication mechanisms in production environments
-
-## Development
-
-### Running Tests
+## Tests
 
 ```bash
-npm test
+npm run test:unit     # pure unit tests, no network
+npm run test:compat   # end-to-end via AWS SDK, needs TOKEN_GITHUB + a real repo
 ```
 
-### Start in Development Mode
+Set `COMPAT_BUCKET=owner.repo` before running compat tests to choose a target repo.
 
-```bash
-npm run dev
-```
+## Notes
+
+- **No AWS SigV4 validation.** Deploy behind a trusted network or set `AUTH_TOKEN` for a simple Bearer gate.
+- Operations commit to the repo's default branch. Each PUT/DELETE is one commit.
+- Rate limits and 100 MiB blob ceilings are GitHub's, not ours.
 
 ## License
 
-MIT License
+MIT
